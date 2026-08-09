@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { findDealSuggestions } from "@/lib/deal-finder";
@@ -59,6 +60,9 @@ type TheaterTest =
 const money = (cents: number) => `$${(Math.abs(cents) / 100).toFixed(2)}`;
 const wait = (milliseconds: number) =>
   new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+const subscribeToHydration = () => () => undefined;
+const getClientHydrationSnapshot = () => true;
+const getServerHydrationSnapshot = () => false;
 
 interface FormFieldProps {
   label: string;
@@ -95,6 +99,11 @@ export default function Home() {
     key: null,
     direction: 1,
   });
+  const hydrated = useSyncExternalStore(
+    subscribeToHydration,
+    getClientHydrationSnapshot,
+    getServerHydrationSnapshot,
+  );
   const dialogRef = useRef<HTMLDivElement>(null);
   const theaterTimerRef = useRef<number | null>(null);
 
@@ -429,6 +438,7 @@ export default function Home() {
 
   const shipFree = pricing.shippingCents > 0
     && pricing.shipDiscCents >= pricing.shippingCents;
+  const timingMs = hydrated ? pricing.ms.toFixed(2) : "—";
 
   return (
     <main className="site-shell" data-testid="pricing-app">
@@ -608,7 +618,7 @@ export default function Home() {
                           <button type="button" onClick={() => updateQuantity(suggestion.item.id, 1)}>Add</button>
                         </div>
                       ))}
-                      <p className="timing">{pricing.ms.toFixed(2)} ms · {pricing.combosTried} {pricing.combosTried === 1 ? "combination" : "combinations"} · {MODES.find(({ id }) => id === mode)?.label.toLowerCase()}</p>
+                      <p className="timing">{timingMs} ms · {pricing.combosTried} {pricing.combosTried === 1 ? "combination" : "combinations"} · {MODES.find(({ id }) => id === mode)?.label.toLowerCase()}</p>
                     </div>
                   )}
                 </div>
@@ -659,7 +669,7 @@ export default function Home() {
             <header className="admin-header">
               <h2 id="admin-title">⚙ Engine admin</h2>
               <div className="admin-header-actions">
-                <span className="admin-timing">{pricing.ms.toFixed(2)} ms · {pricing.combosTried} combos</span>
+                <span className="admin-timing">{timingMs} ms · {pricing.combosTried} combos</span>
                 <div className="mode-switcher" aria-label="Pricing mode">
                   {MODES.map(({ id, label }) => (
                     <button type="button" key={id} className={mode === id ? "is-active" : ""} aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Home from "../app/page";
 
@@ -10,6 +11,12 @@ afterEach(() => {
 });
 
 describe("Goods & Sundry interactions", () => {
+  it("uses a stable timing placeholder during server rendering", () => {
+    const html = renderToString(<Home />);
+    expect(html).toContain("—");
+    expect(html).not.toMatch(/\d+\.\d+<!-- --> ms/);
+  });
+
   it("renders the staged stack-all checkout", () => {
     render(<Home />);
     expect(screen.getAllByRole("article")).toHaveLength(10);
