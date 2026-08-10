@@ -1,3 +1,5 @@
+The reqs WERE read, actually :)
+
 # Goods & Sundry Pricing Engine
 
 An interactive checkout and promotion-rules engine built to make every pricing decision deterministic, extensible, safe, and explainable. The storefront demonstrates eight promotion kinds, exclusivity groups, coupon and membership gates, three pricing strategies, exact best-combination search, a live deal builder, and an adversarial invariant suite.
@@ -8,7 +10,7 @@ An interactive checkout and promotion-rules engine built to make every pricing d
 - [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md) — local setup, validation, Sites release procedure, smoke tests, rollback, and current deployment snapshot
 - [`TEST_RESULTS.md`](./TEST_RESULTS.md) — full verification, invariant and benchmark evidence, and rendered-browser results
 - [`AI_USAGE_LOG.md`](./AI_USAGE_LOG.md) — AI contribution disclosure, human decisions, and verification safeguards
-- [`DECISIONS.md`](./DECISIONS.md) — monetary, ordering, exclusivity, optimization, and safety decisions
+- [`DECISIONS.md`](./DECISIONS.md) — high level, architecture, monetary, ordering, exclusivity, optimization, and safety decisions
 
 ## Run locally
 

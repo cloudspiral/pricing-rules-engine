@@ -1,6 +1,30 @@
-# Pricing Engine Decisions
+## Overview
 
-This document records the rules that define a valid Goods & Sundry price. The UI is a demonstration client; `priceCart` in `lib/pricing-engine.ts` is the source of truth.
+At a high level, the first decision I made for this project was how I could
+elegantly model groups and exclusions and the taxonomy of different deals, so I
+could avoid an ugly tangle of if-else logic. For the purposes of a basic cart
+system like this, we don't need very many groups. Almost every site and service
+I've used has only had a couple at most. So the focus was on making sure those
+groups that I did choose worked well. And, since I knew we would only ever be
+working with a few groups, we can afford to do exhaustive checks and make sure
+we truly are getting the customer the best deal they can get, without worrying
+so much about achieving a low time complexity. This particular problem space is
+not one that will scale in a way that leads to a combinatoric explosion. So, my
+focus was on making sure the tests were robust and, as I mentioned,
+assuring that the best deals really are the confirmed best.
+
+This project is mainly about the rules engine, but I did also try to make the UI
+relatively appealing and polished, albeit simple, I tried to draw a clear
+boundary between what the user might see, and the knobs that we the site
+provider could turn. Those are in the engine admin section.
+
+Also in terms of the UI, I wanted it to be familiar to the user and follow some
+of the same design principles and flow as other carts they've seen on commerce
+sites. The cart, deals, and pricing breakdown section are familiar elements, and
+the new part is mainly the "Why this price" section, so I made that its own
+clearly separated section. In a real user-facing scenario it might not need to
+be so detailed, but the priority here was to expose all the engine logic and
+make it clear why decisions and rules were resolved the way they were.
 
 ## Money and input normalization
 
