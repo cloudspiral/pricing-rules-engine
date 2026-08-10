@@ -9,6 +9,7 @@ import {
   makeTests,
   PROMOS,
   priceCart,
+  PricingConfigurationError,
   type PricingStrategy,
 } from "../lib/pricing-engine";
 
@@ -89,6 +90,43 @@ describe("pricing edge cases", () => {
     expect(result.combosTried).toBe(1);
     expect(result.note).toMatch(/fell back to priority order/i);
     expect(result.totalCents).toBe(18_828);
+  });
+
+  it("uses applied promotion ids to break equal-total optimal ties", () => {
+    const catalog = [{ id: "item", name: "Item", priceCents: 10_000, cat: "test" }];
+    const promos = [
+      { id: "z-fixed", name: "$10 off", type: "fixedOffOverThreshold" as const, params: { thresholdCents: 0, amountCents: 1_000 }, group: "order", priority: 10 },
+      { id: "a-percent", name: "10% off", type: "percentOverThreshold" as const, params: { thresholdCents: 0, pct: 10 }, group: "order", priority: 10 },
+    ];
+    const result = priceCart({
+      cart: [{ itemId: "item", qty: 1 }],
+      catalog,
+      promos,
+      activeIds: promos.map(({ id }) => id),
+      shippingCents: 0,
+      strategy: "optimal",
+    });
+    expect(result.totalCents).toBe(9_000);
+    expect(result.applied.map(({ id }) => id)).toEqual(["a-percent"]);
+  });
+
+  it("rejects duplicate promotion ids before evaluating the cart", () => {
+    const duplicate = PROMOS[0];
+    let caught: unknown;
+    try {
+      priceCart({
+        cart: stagedCart,
+        promos: [duplicate, duplicate],
+        activeIds: [duplicate.id],
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PricingConfigurationError);
+    expect(caught).toMatchObject({
+      code: "DUPLICATE_PROMOTION_ID",
+      promotionId: duplicate.id,
+    });
   });
 
   it("finds the staged free-candle opportunity", () => {

@@ -417,6 +417,37 @@ select:focus-visible,
   letter-spacing: 0.1em;
 }
 
+.pricing-mode-summary {
+  display: grid;
+  gap: 2px;
+  margin-top: 9px;
+  border: 1px solid var(--hairline-dark);
+  border-radius: 7px;
+  padding: 8px 10px;
+  background: var(--receipt-panel);
+}
+
+.pricing-mode-summary.is-baseline {
+  border-color: color-mix(in oklab, var(--warning), var(--hairline-dark) 45%);
+}
+
+.pricing-mode-summary strong {
+  color: var(--accent-dark);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pricing-mode-summary.is-baseline strong {
+  color: var(--warning);
+}
+
+.pricing-mode-summary span {
+  color: var(--muted-dark);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
 .empty-cart {
   margin: 0;
   padding: 22px 0 8px;
@@ -784,6 +815,29 @@ select:focus-visible,
 
 .admin-content {
   padding: 16px 20px 20px;
+}
+
+.admin-mode-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 13px;
+  border-left: 3px solid var(--accent);
+  padding: 7px 10px;
+  background: var(--accent-soft);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.admin-mode-summary.is-baseline {
+  border-left-color: var(--warning);
+  background: color-mix(in oklab, var(--warning), white 88%);
+}
+
+.admin-mode-summary strong {
+  flex: none;
+  color: var(--ink);
 }
 
 .admin-section-heading,

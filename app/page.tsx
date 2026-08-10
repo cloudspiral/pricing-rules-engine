@@ -45,10 +45,22 @@ const GLYPHS: Record<string, string> = {
   sticker: "✷",
   tote: "👜",
 };
-const MODES: Array<{ id: PricingStrategy; label: string }> = [
-  { id: "optimal", label: "Best combo" },
-  { id: "greedy", label: "Priority" },
-  { id: "stack-all", label: "Stack all" },
+const MODES: Array<{ id: PricingStrategy; label: string; description: string }> = [
+  {
+    id: "optimal",
+    label: "Best combo",
+    description: "Enforces max-one groups and chooses the lowest valid shopper total.",
+  },
+  {
+    id: "greedy",
+    label: "Priority",
+    description: "Enforces max-one groups using deterministic promotion priority.",
+  },
+  {
+    id: "stack-all",
+    label: "Stack all baseline",
+    description: "Hypothetical comparison: applies every active promotion and ignores exclusivity.",
+  },
 ];
 
 type SortKey = "name" | "kind" | "group" | "prio" | "gate";
@@ -439,6 +451,7 @@ export default function Home() {
   const shipFree = pricing.shippingCents > 0
     && pricing.shipDiscCents >= pricing.shippingCents;
   const timingMs = hydrated ? pricing.ms.toFixed(2) : "—";
+  const activeMode = MODES.find(({ id }) => id === mode) || MODES[0];
 
   return (
     <main className="site-shell" data-testid="pricing-app">
@@ -513,7 +526,9 @@ export default function Home() {
               <span className="deals-label">Deals</span>
               {groupIds.map((group) => (
                 <div className="deal-group" key={group}>
-                  <span className="deal-group-label">{group.toUpperCase()} — MAX 1</span>
+                  <span className="deal-group-label">
+                    {group.toUpperCase()} — MAX 1{mode === "stack-all" ? " · IGNORED IN BASELINE" : ""}
+                  </span>
                   {toggleablePromos.filter((promotion) => promotion.group === group).map(renderDealChip)}
                 </div>
               ))}
@@ -544,6 +559,14 @@ export default function Home() {
 
           <aside className="receipt" aria-label="Your order">
             <p className="receipt-title">Your order</p>
+            <div
+              className={`pricing-mode-summary${mode === "stack-all" ? " is-baseline" : ""}`}
+              role="note"
+              data-testid="pricing-mode-summary"
+            >
+              <strong>{activeMode.label}</strong>
+              <span>{activeMode.description}</span>
+            </div>
             {!pricing.lines.length ? (
               <p className="empty-cart">Cart is empty — add something from the shop.</p>
             ) : (
@@ -618,7 +641,7 @@ export default function Home() {
                           <button type="button" onClick={() => updateQuantity(suggestion.item.id, 1)}>Add</button>
                         </div>
                       ))}
-                      <p className="timing">{timingMs} ms · {pricing.combosTried} {pricing.combosTried === 1 ? "combination" : "combinations"} · {MODES.find(({ id }) => id === mode)?.label.toLowerCase()}</p>
+                      <p className="timing">{timingMs} ms · {pricing.combosTried} {pricing.combosTried === 1 ? "combination" : "combinations"} · {activeMode.label.toLowerCase()}</p>
                     </div>
                   )}
                 </div>
@@ -671,14 +694,18 @@ export default function Home() {
               <div className="admin-header-actions">
                 <span className="admin-timing">{timingMs} ms · {pricing.combosTried} combos</span>
                 <div className="mode-switcher" aria-label="Pricing mode">
-                  {MODES.map(({ id, label }) => (
-                    <button type="button" key={id} className={mode === id ? "is-active" : ""} aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>
+                  {MODES.map(({ id, label, description }) => (
+                    <button type="button" key={id} className={mode === id ? "is-active" : ""} aria-pressed={mode === id} title={description} onClick={() => setMode(id)}>{label}</button>
                   ))}
                 </div>
                 <button type="button" className="admin-close" aria-label="Close engine admin" onClick={closeAdmin}>✕</button>
               </div>
             </header>
             <div className="admin-content">
+              <p className={`admin-mode-summary${mode === "stack-all" ? " is-baseline" : ""}`}>
+                <strong>{activeMode.label}</strong>
+                <span>{activeMode.description}</span>
+              </p>
               <div className="admin-section-heading">
                 <h3>Promotions — each row is pure data</h3>
                 <span>{Object.keys(PROMO_TYPES).length} kinds registered in the engine</span>

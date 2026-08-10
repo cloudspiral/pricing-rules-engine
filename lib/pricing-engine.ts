@@ -106,6 +106,17 @@ export interface PriceCartInput {
   comboCap?: number;
 }
 
+export class PricingConfigurationError extends Error {
+  readonly code = "DUPLICATE_PROMOTION_ID" as const;
+  readonly promotionId: string;
+
+  constructor(promotionId: string) {
+    super(`Duplicate promotion id: ${promotionId}`);
+    this.name = "PricingConfigurationError";
+    this.promotionId = promotionId;
+  }
+}
+
 interface EngineState {
   lines: PricedLine[];
   member: boolean;
@@ -155,6 +166,40 @@ interface EvaluationResult {
   savingsCents: number;
   applied: AppliedPromotion[];
   inapplicable: Array<{ promo: Promotion; reason: string }>;
+}
+
+interface FastSearchContext {
+  lines: readonly PricedLine[];
+  member: boolean;
+  shippingCents: number;
+  baseCents: number;
+  itemIndex: ReadonlyMap<string, number>;
+  categoryIndexes: ReadonlyMap<string, readonly number[]>;
+}
+
+interface CompiledPromotion {
+  promotion: Promotion;
+  itemIndex?: number;
+  lineIndexes?: readonly number[];
+  bundleIndexes?: readonly number[];
+  bundleSetCents?: number;
+  bundleCount?: number;
+}
+
+interface FastSearchState {
+  discounts: Float64Array;
+  subAfterItemsCents: number;
+  orderDiscCents: number;
+  shipDiscCents: number;
+  appliedIds: string[];
+  lineIndexLog: Int32Array;
+  lineAmountLog: Float64Array;
+  lineLogLength: number;
+}
+
+interface OptimalSearchResult {
+  chosen: Promotion[];
+  combosTried: number;
 }
 
 export interface InvariantTest {
@@ -464,6 +509,311 @@ function evaluateCombo(promotions: readonly Promotion[], context: { lines: Price
   };
 }
 
+function validatePromotionIds(promotions: readonly Promotion[]) {
+  const ids = new Set<string>();
+  for (const promotion of promotions) {
+    if (ids.has(promotion.id)) throw new PricingConfigurationError(promotion.id);
+    ids.add(promotion.id);
+  }
+}
+
+function makeFastSearchContext(context: { lines: PricedLine[]; member: boolean; shippingCents: number }): FastSearchContext {
+  const itemIndex = new Map<string, number>();
+  const categoryIndexes = new Map<string, number[]>();
+  let baseCents = 0;
+
+  for (const [index, line] of context.lines.entries()) {
+    if (!itemIndex.has(line.itemId)) itemIndex.set(line.itemId, index);
+    const indexes = categoryIndexes.get(line.cat) || [];
+    indexes.push(index);
+    categoryIndexes.set(line.cat, indexes);
+    baseCents += line.baseCents;
+  }
+
+  return {
+    ...context,
+    baseCents,
+    itemIndex,
+    categoryIndexes,
+  };
+}
+
+function compilePromotion(promotion: Promotion, context: FastSearchContext): CompiledPromotion {
+  switch (promotion.type) {
+    case "buyXGetY":
+    case "volumeTier":
+    case "giftWithPurchase":
+      return { promotion, itemIndex: context.itemIndex.get(promotion.params.itemId) };
+    case "bundlePrice": {
+      const ids = [...new Set(promotion.params.itemIds)];
+      const indexes = ids.map((id) => context.itemIndex.get(id));
+      if (!ids.length || indexes.some((index) => index === undefined)) return { promotion };
+      const bundleIndexes = indexes.filter((index): index is number => index !== undefined);
+      return {
+        promotion,
+        bundleIndexes,
+        bundleSetCents: sum(bundleIndexes, (index) => context.lines[index].unitCents),
+        bundleCount: Math.min(...bundleIndexes.map((index) => context.lines[index].qty)),
+      };
+    }
+    case "percentOffItems": {
+      const lineIndexes = promotion.params.cat
+        ? context.categoryIndexes.get(promotion.params.cat) || []
+        : promotion.params.itemId === undefined
+          ? []
+          : [context.itemIndex.get(promotion.params.itemId)].filter((index): index is number => index !== undefined);
+      return { promotion, lineIndexes };
+    }
+    case "percentOverThreshold":
+    case "fixedOffOverThreshold":
+    case "freeShipping":
+      return { promotion };
+  }
+}
+
+function rollbackFastState(
+  state: FastSearchState,
+  lineLogLength: number,
+  orderDiscCents: number,
+  shipDiscCents: number,
+  appliedLength: number,
+) {
+  for (let index = state.lineLogLength - 1; index >= lineLogLength; index -= 1) {
+    const lineIndex = state.lineIndexLog[index];
+    const amountCents = state.lineAmountLog[index];
+    state.discounts[lineIndex] -= amountCents;
+    state.subAfterItemsCents += amountCents;
+  }
+  state.lineLogLength = lineLogLength;
+  state.orderDiscCents = orderDiscCents;
+  state.shipDiscCents = shipDiscCents;
+  state.appliedIds.length = appliedLength;
+}
+
+function addFastLineDiscount(
+  state: FastSearchState,
+  context: FastSearchContext,
+  lineIndex: number,
+  requestedCents: number,
+) {
+  const room = context.lines[lineIndex].baseCents - state.discounts[lineIndex];
+  const amountCents = clamp(requestedCents, 0, room);
+  if (amountCents <= 0) return 0;
+  state.discounts[lineIndex] += amountCents;
+  state.subAfterItemsCents -= amountCents;
+  state.lineIndexLog[state.lineLogLength] = lineIndex;
+  state.lineAmountLog[state.lineLogLength] = amountCents;
+  state.lineLogLength += 1;
+  return amountCents;
+}
+
+function applyFastPromotion(
+  state: FastSearchState,
+  context: FastSearchContext,
+  compiled: CompiledPromotion,
+) {
+  const promotion = compiled.promotion;
+  if (promotion.memberOnly && !context.member) return;
+  let amountCents = 0;
+
+  switch (promotion.type) {
+    case "buyXGetY": {
+      if (compiled.itemIndex === undefined) break;
+      const line = context.lines[compiled.itemIndex];
+      const bundle = promotion.params.buy + promotion.params.get;
+      const free = Math.floor(line.qty / bundle) * promotion.params.get;
+      if (free > 0) {
+        amountCents = addFastLineDiscount(
+          state,
+          context,
+          compiled.itemIndex,
+          free * line.unitCents,
+        );
+      }
+      break;
+    }
+    case "bundlePrice": {
+      if (!compiled.bundleIndexes || compiled.bundleSetCents === undefined || compiled.bundleCount === undefined) break;
+      const savingsCents = (compiled.bundleSetCents - promotion.params.priceCents) * compiled.bundleCount;
+      if (savingsCents <= 0) break;
+      let remainingCents = savingsCents;
+      for (const [index, lineIndex] of compiled.bundleIndexes.entries()) {
+        const line = context.lines[lineIndex];
+        const proposedCents = index === compiled.bundleIndexes.length - 1
+          ? remainingCents
+          : Math.round((savingsCents * line.unitCents) / compiled.bundleSetCents);
+        const appliedCents = addFastLineDiscount(
+          state,
+          context,
+          lineIndex,
+          Math.min(proposedCents, remainingCents),
+        );
+        amountCents += appliedCents;
+        remainingCents -= appliedCents;
+      }
+      break;
+    }
+    case "percentOffItems": {
+      for (const lineIndex of compiled.lineIndexes || []) {
+        const line = context.lines[lineIndex];
+        const remainingCents = line.baseCents - state.discounts[lineIndex];
+        amountCents += addFastLineDiscount(
+          state,
+          context,
+          lineIndex,
+          Math.round((remainingCents * promotion.params.pct) / 100),
+        );
+      }
+      break;
+    }
+    case "volumeTier": {
+      if (compiled.itemIndex === undefined) break;
+      const line = context.lines[compiled.itemIndex];
+      if (line.qty < promotion.params.minQty) break;
+      const remainingCents = line.baseCents - state.discounts[compiled.itemIndex];
+      amountCents = addFastLineDiscount(
+        state,
+        context,
+        compiled.itemIndex,
+        Math.round((remainingCents * promotion.params.pct) / 100),
+      );
+      break;
+    }
+    case "percentOverThreshold": {
+      if (state.subAfterItemsCents < promotion.params.thresholdCents) break;
+      amountCents = clamp(
+        Math.round(((state.subAfterItemsCents - state.orderDiscCents) * promotion.params.pct) / 100),
+        0,
+        state.subAfterItemsCents - state.orderDiscCents,
+      );
+      state.orderDiscCents += amountCents;
+      break;
+    }
+    case "fixedOffOverThreshold": {
+      if (state.subAfterItemsCents < promotion.params.thresholdCents) break;
+      amountCents = clamp(
+        promotion.params.amountCents,
+        0,
+        state.subAfterItemsCents - state.orderDiscCents,
+      );
+      state.orderDiscCents += amountCents;
+      break;
+    }
+    case "giftWithPurchase": {
+      if (state.subAfterItemsCents < promotion.params.thresholdCents || compiled.itemIndex === undefined) break;
+      amountCents = addFastLineDiscount(
+        state,
+        context,
+        compiled.itemIndex,
+        context.lines[compiled.itemIndex].unitCents,
+      );
+      break;
+    }
+    case "freeShipping": {
+      if (promotion.params.thresholdCents && state.subAfterItemsCents < promotion.params.thresholdCents) break;
+      amountCents = context.shippingCents - state.shipDiscCents;
+      if (amountCents > 0) state.shipDiscCents += amountCents;
+      break;
+    }
+  }
+
+  if (amountCents > 0) state.appliedIds.push(promotion.id);
+}
+
+function appliedIdsComeFirst(candidate: readonly string[], current: readonly string[]) {
+  for (let index = 0; index < candidate.length; index += 1) {
+    const order = compare(candidate[index], current[index]);
+    if (order !== 0) return order < 0;
+  }
+  return false;
+}
+
+function searchOptimalCombination(
+  promotions: readonly Promotion[],
+  context: { lines: PricedLine[]; member: boolean; shippingCents: number },
+): OptimalSearchResult {
+  const searchContext = makeFastSearchContext(context);
+  const compiled = promotions
+    .map((promotion) => compilePromotion(promotion, searchContext))
+    .sort((a, b) =>
+      PROMO_TYPES[a.promotion.type].phase - PROMO_TYPES[b.promotion.type].phase
+      || (a.promotion.priority || 0) - (b.promotion.priority || 0)
+      || compare(a.promotion.id, b.promotion.id),
+    );
+  const state: FastSearchState = {
+    discounts: new Float64Array(context.lines.length),
+    subAfterItemsCents: searchContext.baseCents,
+    orderDiscCents: 0,
+    shipDiscCents: 0,
+    appliedIds: [],
+    lineIndexLog: new Int32Array(Math.max(1, promotions.length * context.lines.length)),
+    lineAmountLog: new Float64Array(Math.max(1, promotions.length * context.lines.length)),
+    lineLogLength: 0,
+  };
+  const chosen: Promotion[] = [];
+  const takenGroups = new Set<string>();
+  let bestChosen: Promotion[] | null = null;
+  let bestAppliedIds: string[] = [];
+  let bestTotalCents = Number.POSITIVE_INFINITY;
+  let bestAppliedCount = Number.POSITIVE_INFINITY;
+  let combosTried = 0;
+
+  const visit = (index: number) => {
+    if (index === compiled.length) {
+      combosTried += 1;
+      const totalCents = Math.max(0, state.subAfterItemsCents - state.orderDiscCents)
+        + Math.max(0, searchContext.shippingCents - state.shipDiscCents);
+      const appliedCount = state.appliedIds.length;
+      const better = totalCents < bestTotalCents
+        || (totalCents === bestTotalCents && appliedCount < bestAppliedCount)
+        || (totalCents === bestTotalCents
+          && appliedCount === bestAppliedCount
+          && appliedIdsComeFirst(state.appliedIds, bestAppliedIds));
+      if (better) {
+        bestTotalCents = totalCents;
+        bestAppliedCount = appliedCount;
+        bestAppliedIds = [...state.appliedIds];
+        bestChosen = [...chosen];
+      }
+      return;
+    }
+
+    const current = compiled[index];
+    const group = current.promotion.group;
+    if (!group) {
+      const lineLogLength = state.lineLogLength;
+      const orderDiscCents = state.orderDiscCents;
+      const shipDiscCents = state.shipDiscCents;
+      const appliedLength = state.appliedIds.length;
+      chosen.push(current.promotion);
+      applyFastPromotion(state, searchContext, current);
+      visit(index + 1);
+      rollbackFastState(state, lineLogLength, orderDiscCents, shipDiscCents, appliedLength);
+      chosen.pop();
+      return;
+    }
+
+    visit(index + 1);
+    if (takenGroups.has(group)) return;
+
+    const lineLogLength = state.lineLogLength;
+    const orderDiscCents = state.orderDiscCents;
+    const shipDiscCents = state.shipDiscCents;
+    const appliedLength = state.appliedIds.length;
+    takenGroups.add(group);
+    chosen.push(current.promotion);
+    applyFastPromotion(state, searchContext, current);
+    visit(index + 1);
+    rollbackFastState(state, lineLogLength, orderDiscCents, shipDiscCents, appliedLength);
+    chosen.pop();
+    takenGroups.delete(group);
+  };
+
+  visit(0);
+  if (!bestChosen) throw new Error("Pricing optimization produced no combination");
+  return { chosen: bestChosen, combosTried };
+}
+
 function isBetterKey(candidate: readonly [number, number, string], current: readonly [number, number, string]) {
   if (candidate[0] !== current[0]) return candidate[0] < current[0];
   if (candidate[1] !== current[1]) return candidate[1] < current[1];
@@ -478,9 +828,10 @@ export function priceCart({
   promos = PROMOS,
   catalog = CATALOG,
   strategy = "optimal",
-  comboCap = 2048,
+  comboCap = 131_072,
 }: PriceCartInput): PricingResult {
   const startedAt = now();
+  validatePromotionIds(promos);
   const lines = buildLines(cart, catalog);
   const context = { lines, member, shippingCents: lines.length ? Math.max(0, shippingCents) : 0 };
   const active = promos
@@ -535,17 +886,10 @@ export function priceCart({
     }
     consider(set);
   } else {
-    const visit = (index: number, set: Promotion[]) => {
-      if (index === groupKeys.length) {
-        consider(set);
-        return;
-      }
-      visit(index + 1, set);
-      for (const promotion of groups[groupKeys[index]]) {
-        visit(index + 1, [...set, promotion]);
-      }
-    };
-    visit(0, ungrouped);
+    const search = searchOptimalCombination(active, context);
+    chosen = search.chosen;
+    combosTried = search.combosTried;
+    best = evaluateCombo(chosen, context);
   }
 
   if (!best || !chosen) throw new Error("Pricing evaluation produced no combination");
@@ -674,7 +1018,20 @@ export function makeTests(): InvariantTest[] {
           const ids = result.applied.map((application) => application.id);
           if (new Set(ids).size !== ids.length) throw new Error(`duplicate: ${ids.join(",")}`);
         }
-        return "200 carts, every promo at most once";
+        const duplicate = PROMOS[0];
+        try {
+          priceCart({
+            cart: [{ itemId: "tee", qty: 3 }],
+            promos: [duplicate, duplicate],
+            activeIds: [duplicate.id],
+          });
+          throw new Error("duplicate promotion configuration was accepted");
+        } catch (error) {
+          if (!(error instanceof PricingConfigurationError) || error.promotionId !== duplicate.id) {
+            throw error;
+          }
+        }
+        return "200 carts, every promo at most once; duplicate definitions rejected";
       },
     },
     {
@@ -712,6 +1069,7 @@ export function makeTests(): InvariantTest[] {
         const test = harness(16);
         const valid = (set: readonly Promotion[]) => {
           const seen = new Set<string>();
+          if (PROMOS.some((promotion) => !promotion.group && !set.includes(promotion))) return false;
           for (const promotion of set) {
             if (!promotion.group) continue;
             if (seen.has(promotion.group)) return false;
@@ -734,7 +1092,7 @@ export function makeTests(): InvariantTest[] {
             }
           }
         }
-        return `40 carts × all ${1 << PROMOS.length} subsets, engine never beaten`;
+        return "40 carts × every allowed group combination, fast search matches rich brute force";
       },
     },
     {
@@ -745,14 +1103,27 @@ export function makeTests(): InvariantTest[] {
         const bigPromos: Promotion[] = Array.from({ length: 24 }, (_, index) => index % 2
           ? { id: `bp${index}`, name: `Promo ${index}`, type: "percentOffItems", params: { cat: ["apparel", "home", "gear"][index % 3], pct: 5 + index % 10 }, group: `g${index % 8}`, priority: index }
           : { id: `bp${index}`, name: `Promo ${index}`, type: "buyXGetY", params: { itemId: `sku${(index * 7) % 200}`, buy: 2, get: 1 }, group: `g${index % 8}`, priority: index });
+        const activeIds = bigPromos.map(({ id }) => id);
+        const warmup = priceCart({ cart: bigCart, catalog: bigCatalog, promos: bigPromos, activeIds });
+        if (warmup.note || warmup.combosTried !== 65_536 || warmup.totalCents !== 2_092_414) {
+          throw new Error("large-cart warmup did not complete the exact search");
+        }
         let worst = 0;
         let tried = 0;
+        let expectedTotal: number | null = null;
+        const samples: number[] = [];
         for (let index = 0; index < 20; index += 1) {
-          const result = priceCart({ cart: bigCart, catalog: bigCatalog, promos: bigPromos, activeIds: bigPromos.map(({ id }) => id) });
+          const result = priceCart({ cart: bigCart, catalog: bigCatalog, promos: bigPromos, activeIds });
+          if (result.note) throw new Error(`optimizer fell back: ${result.note}`);
+          if (result.combosTried !== 65_536) throw new Error(`searched ${result.combosTried} combinations, expected 65536`);
+          if (result.totalCents !== 2_092_414) throw new Error(`unexpected exact total ${result.totalCents}`);
+          if (expectedTotal !== null && result.totalCents !== expectedTotal) throw new Error("large-cart result changed between runs");
+          expectedTotal = result.totalCents;
+          samples.push(result.ms);
           worst = Math.max(worst, result.ms);
           tried = result.combosTried;
         }
-        if (worst > 50) throw new Error(`worst run ${worst.toFixed(1)}ms > 50ms budget`);
+        if (worst > 50) throw new Error(`worst run ${worst.toFixed(1)}ms > 50ms budget (${samples.map((sample) => sample.toFixed(1)).join(", ")})`);
         return `200-line cart × 24 promos (${tried} ${tried === 1 ? "combo" : "combos"} searched): worst run ${worst.toFixed(1)}ms`;
       },
     },

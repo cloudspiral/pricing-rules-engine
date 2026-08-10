@@ -22,6 +22,8 @@ describe("Goods & Sundry interactions", () => {
     expect(screen.getAllByRole("article")).toHaveLength(10);
     expect(screen.getByTestId("order-total").textContent).toBe("$138.72");
     expect(screen.getByTestId("quantity-tee").textContent).toContain("3");
+    expect(screen.getByTestId("pricing-mode-summary").textContent).toMatch(/Stack all baseline.*Hypothetical comparison/i);
+    expect(screen.getAllByText(/IGNORED IN BASELINE/)).toHaveLength(2);
   });
 
   it("switches pricing mode through the admin and closes on Escape", () => {
@@ -30,6 +32,11 @@ describe("Goods & Sundry interactions", () => {
     expect(screen.getByTestId("admin-modal")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Priority" }));
     expect(screen.getByTestId("order-total").textContent).toBe("$188.28");
+    expect(screen.getByTestId("pricing-mode-summary").textContent).toMatch(/Priority.*Enforces max-one groups/i);
+    expect(screen.queryByText(/IGNORED IN BASELINE/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Best combo" }));
+    expect(screen.getByTestId("order-total").textContent).toBe("$178.92");
+    expect(screen.getByTestId("pricing-mode-summary").textContent).toMatch(/Best combo.*lowest valid shopper total/i);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("admin-modal")).toBeNull();
   });
