@@ -2,6 +2,14 @@
 
 An interactive checkout and promotion-rules engine built to make every pricing decision deterministic, extensible, safe, and explainable. The storefront demonstrates eight promotion kinds, exclusivity groups, coupon and membership gates, three pricing strategies, exact best-combination search, a live deal builder, and an adversarial invariant suite.
 
+## Submission deliverables
+
+- [`TECHNICAL_DOCUMENTATION.md`](./TECHNICAL_DOCUMENTATION.md) — architecture, public interfaces, pricing semantics, optimizer design, extension points, and constraints
+- [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md) — local setup, validation, Sites release procedure, smoke tests, rollback, and current deployment snapshot
+- [`TEST_RESULTS.md`](./TEST_RESULTS.md) — full verification, invariant and benchmark evidence, and rendered-browser results
+- [`AI_USAGE_LOG.md`](./AI_USAGE_LOG.md) — AI contribution disclosure, human decisions, and verification safeguards
+- [`DECISIONS.md`](./DECISIONS.md) — monetary, ordering, exclusivity, optimization, and safety decisions
+
 ## Run locally
 
 Node.js 22.13 or newer is required.
@@ -55,6 +63,6 @@ Configurations above `comboCap` fall back deterministically to Priority and expo
 npm run verify
 ```
 
-This runs ESLint, TypeScript, the unit and interaction tests, the adversarial invariant suite, the exact performance benchmark, and a production build. See [`DECISIONS.md`](./DECISIONS.md) for the complete pricing contract and tradeoffs.
+This runs ESLint, TypeScript, the unit and interaction tests, the adversarial invariant suite, the exact performance benchmark, and a production build. See [`DECISIONS.md`](./DECISIONS.md) for the complete pricing contract and tradeoffs, and [`TEST_RESULTS.md`](./TEST_RESULTS.md) for the recorded validation evidence.
 
 The original design handoff is preserved under the ignored `work/design-handoff` directory.
